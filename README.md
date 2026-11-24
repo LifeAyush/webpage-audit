@@ -135,3 +135,7 @@ npm run mcp-smoke
 - `mcp-smoke` — stdio client; lists tools, reads the checklist resource, loads `audit_website`, and **invokes all 17 tools** on the fixture
 
 GitHub Actions runs those on Node 20 for pushes and pull requests.
+
+---
+
+Building something similar, or stuck on MCP servers or browser agents? Happy to dig in with you: [grab 30 min](https://cal.com/ayush-patil-s2zg3v/30min).
