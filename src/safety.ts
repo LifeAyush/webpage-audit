@@ -1,28 +1,27 @@
 import type { Locator } from "playwright";
 
 const BLOCKED_BUTTON = [
-  /\bpay\b/i,
+  /\bpay(ment|ments)?\b/i,
   /\bpurchase\b/i,
-  /\bplace order\b/i,
+  /\bplace (your |my |the )?order\b/i,
   /\bdonate\b/i,
   /\bbuy\b/i,
   /\bsubscribe\b/i,
-  /\bcheckout\b/i,
-  /\bcheck out\b/i,
-  /\bsign in\b/i,
-  /\blog in\b/i,
-  /\blogin\b/i,
-  /\bsign up\b/i,
-  /\bsignup\b/i,
-  /\bcreate account\b/i,
+  /\bcheck ?out\b/i,
+  /\bsign ?in\b/i,
+  /\blog ?in\b/i,
+  /\bsign ?up\b/i,
+  /\bcreate (an |my |your )?account\b/i,
   /\bregister\b/i,
 ];
 
-const SENSITIVE_FIELD = /\b(password|passwd|cvv|cvc|cardnumber|card-number|credit-card|creditcard)\b/i;
+// Matched without word boundaries so names like user_password or loginPassword still count.
+const SENSITIVE_FIELD = /(password|passwd|pwd|cvv|cvc|card[\s_-]?number|credit[\s_-]?card)/i;
 
 /** True when an accessible name matches a payment or account-submit pattern. */
 export function isBlockedButtonName(name: string): boolean {
-  const normalized = name.replace(/\s+/g, " ").trim();
+  // Treat hyphens, underscores and dots as spaces so "Sign-in" and "check-out" match.
+  const normalized = name.replace(/[-_.]+/g, " ").replace(/\s+/g, " ").trim();
   if (!normalized) return false;
   return BLOCKED_BUTTON.some((pattern) => pattern.test(normalized));
 }
