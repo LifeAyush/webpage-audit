@@ -7,7 +7,9 @@ import {
   type Page,
   type Request,
   type Response,
+  type Route,
 } from "playwright";
+import { isHostAllowed } from "./safety.js";
 
 export type ConsoleEntry = {
   type: string;
@@ -39,6 +41,7 @@ export class BrowserSession {
   private refIds = new Set<string>();
   private lastDocumentUrl = "";
   private closing = false;
+  private blockedHosts: string[] = [];
 
   async getPage(): Promise<Page> {
     if (this.page && !this.page.isClosed()) return this.page;
@@ -76,6 +79,13 @@ export class BrowserSession {
     this.consoleEntries = [];
     this.networkEntries = [];
     this.refIds.clear();
+  }
+
+  /** Hosts whose main-frame navigation was aborted since the last call. */
+  takeBlockedHosts(): string[] {
+    const hosts = [...new Set(this.blockedHosts)];
+    this.blockedHosts = [];
+    return hosts;
   }
 
   getConsole(): ConsoleEntry[] {
@@ -123,12 +133,98 @@ export class BrowserSession {
       locale: "en-US",
     });
     await this.context.addInitScript({ content: NAME_HELPER });
+    await this.context.route("**/*", (route) => this.guardNavigation(route));
     this.context.setDefaultTimeout(15_000);
     this.context.setDefaultNavigationTimeout(30_000);
     this.page = await this.context.newPage();
     this.lastDocumentUrl = "";
     this.resetBuffers();
     this.attach(this.page);
+  }
+
+  /**
+   * Abort any main-frame navigation (typed URL, HTTP redirect hop, JS location change,
+   * popup) to a host outside ALLOWED_HOSTS. Subresources and iframes are not restricted.
+   */
+  private async guardNavigation(route: Route): Promise<void> {
+    const request = route.request();
+    if (request.isNavigationRequest() && this.isMainFrameRequest(request)) {
+      let blockedHost: string | null = null;
+      try {
+        const url = new URL(request.url());
+        if ((url.protocol === "http:" || url.protocol === "https:") && !isHostAllowed(request.url())) {
+          blockedHost = url.hostname.toLowerCase();
+        }
+      } catch {
+        // Unparseable URLs are left to the browser.
+      }
+      if (blockedHost) {
+        this.blockedHosts.push(blockedHost);
+        this.pushNetwork({
+          url: request.url().slice(0, 500),
+          method: request.method(),
+          status: null,
+          failure: `blocked by ALLOWED_HOSTS: ${blockedHost}`,
+          resourceType: request.resourceType(),
+        });
+        await route.abort("blockedbyclient").catch(() => undefined);
+        return;
+      }
+    }
+    if (request.isNavigationRequest() && this.isMainFrameRequest(request) && process.env.ALLOWED_HOSTS?.trim()) {
+      await this.followOneHop(route);
+      return;
+    }
+    await route.continue().catch(() => undefined);
+  }
+
+  // A popup's first request is issued before its frame exists; that is always a main frame.
+  private isMainFrameRequest(request: Request): boolean {
+    try {
+      return request.frame().parentFrame() === null;
+    } catch {
+      return true;
+    }
+  }
+
+  /**
+   * Chromium follows HTTP redirects inside one intercepted request, so the guard never sees the
+   * hops. For GET navigations, walk the redirect chain here without following it automatically
+   * and block if any hop leaves ALLOWED_HOSTS. If the whole chain is allowed, let the browser
+   * load it normally.
+   */
+  private async followOneHop(route: Route): Promise<void> {
+    const request = route.request();
+    if (request.method() !== "GET") {
+      await route.continue().catch(() => undefined);
+      return;
+    }
+    try {
+      let current = request.url();
+      for (let hop = 0; hop < 10; hop++) {
+        const response = await route.fetch({ url: current, maxRedirects: 0 });
+        const location = response.headers()["location"];
+        if (response.status() < 300 || response.status() >= 400 || !location) break;
+        current = new URL(location, current).toString();
+        const url = new URL(current);
+        if ((url.protocol === "http:" || url.protocol === "https:") && !isHostAllowed(current)) {
+          const host = url.hostname.toLowerCase();
+          this.blockedHosts.push(host);
+          this.pushNetwork({
+            url: current.slice(0, 500),
+            method: "GET",
+            status: null,
+            failure: `blocked by ALLOWED_HOSTS: ${host}`,
+            resourceType: request.resourceType(),
+          });
+          await route.abort("blockedbyclient").catch(() => undefined);
+          return;
+        }
+      }
+    } catch {
+      // If the probe itself fails, fall through and let the browser report the real error.
+    }
+    await route.continue().catch(() => undefined);
   }
 
   private attach(page: Page): void {

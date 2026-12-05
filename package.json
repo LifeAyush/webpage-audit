@@ -27,7 +27,7 @@
   "scripts": {
     "start": "tsx src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/refs.test.ts src/safety.test.ts src/tools-url.test.ts",
+    "test": "tsx --test src/refs.test.ts src/safety.test.ts src/tools-url.test.ts src/redirects.test.ts",
     "smoke": "tsx scripts/smoke.ts",
     "mcp-smoke": "tsx scripts/mcp-smoke.ts",
     "postinstall": "playwright install chromium"
