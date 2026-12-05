@@ -73,6 +73,14 @@ export function untrusted(body: string): string {
   ].join("\n");
 }
 
+function throwIfBlocked(hosts: string[]): void {
+  if (hosts.length === 0) return;
+  const names = hosts.map((host) => `"${host}"`).join(", ");
+  throw new Error(
+    `Navigation blocked: redirected to host ${names}, which is not in ALLOWED_HOSTS. The page stayed on its last allowed URL.`,
+  );
+}
+
 export async function browserNavigate(url: string): Promise<string> {
   const target = assertHttpUrl(url);
   assertAllowedHost(target);
@@ -87,7 +95,19 @@ export async function browserNavigate(url: string): Promise<string> {
     contextLine = "Context: reused";
   }
   session.resetBuffers();
-  const response = await page.goto(target, { waitUntil: "load", timeout: 30_000 });
+  session.takeBlockedHosts();
+  let response;
+  try {
+    response = await page.goto(target, { waitUntil: "load", timeout: 30_000 });
+  } catch (error) {
+    throwIfBlocked(session.takeBlockedHosts());
+    throw error;
+  }
+  if (process.env.ALLOWED_HOSTS?.trim()) {
+    // Give script-driven redirects (location changes right after load) time to reach the guard.
+    await page.waitForTimeout(250);
+    throwIfBlocked(session.takeBlockedHosts());
+  }
   const status = response ? String(response.status()) : "none";
   const title = await page.title();
   return [
