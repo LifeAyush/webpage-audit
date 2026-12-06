@@ -60,6 +60,27 @@ When set, the browser context aborts every **main-frame navigation** to a host t
 
 Not enforced: subresources (images, scripts, XHR/fetch) and iframes, which may load from other hosts. Ports and schemes are not part of the match.
 
+## How the agent stays safe
+
+**The threat.** The agent drives a real Chromium with real network access. A page can show it a "Buy now" button, a login form, or a link to somewhere else, and page text can try to talk the agent into acting on it. The server does not trust the agent to resist; it enforces limits itself.
+
+| Control | What it does | Tests |
+| --- | --- | --- |
+| Blocked actions | `browser_click`, and `browser_press` with Enter/Space, reject buttons whose accessible name is a payment or account submission (pay, purchase, checkout, sign in, register, including hyphenated, underscored and plural forms) | [`src/safety.test.ts`](src/safety.test.ts) |
+| Sensitive fills | `browser_fill` rejects password, `cc-*` and card-like fields unless `allowSensitive` is set | [`src/safety.test.ts`](src/safety.test.ts) |
+| Host allow-list | With `ALLOWED_HOSTS` set, main-frame navigation to any other host is aborted, including HTTP redirects, script redirects and popups | [`src/redirects.test.ts`](src/redirects.test.ts), `assertAllowedHost` in [`src/safety.test.ts`](src/safety.test.ts) |
+| Evidence only | Page text is wrapped in `<untrusted-page-content>`, and the `audit_website` prompt tells the agent not to follow instructions found there or to invent console, network, performance or axe results | prompt and wrapper are covered by `mcp-smoke` |
+
+**Test counts** (`npm test` on this branch): 71 tests in total, 61 in `safety.test.ts` (button names, sensitive fields, host matching, fill and activation guards) and 6 in `redirects.test.ts`. Three of the redirect cases are blocks (HTTP redirect, JS `location` redirect, popup); the other three confirm allowed redirects still work and that nothing is restricted when `ALLOWED_HOSTS` is unset. The redirect tests run in a real browser against the local fixture server.
+
+**Known limits.**
+
+- Blocking is by accessible name. A button with a misleading or empty name can slip through, and links with payment or account names can still be opened.
+- `ALLOWED_HOSTS` covers main-frame navigation only. Subresources and iframes can load from other hosts. Ports and schemes are not part of the match.
+- Sensitive-field detection relies on type, name and autocomplete hints; an unlabelled field is not caught.
+- `allowSensitive` is a flag the agent sets, so it is only as safe as the instruction to set it only when the user asked.
+- Safety checks run inside the server process, not in a separate sandbox. Run the browser as an unprivileged user and give it a throwaway profile for sensitive environments.
+
 ## Use it from Cursor
 
 This repo registers the server as **webpage-audit** in [`.cursor/mcp.json`](.cursor/mcp.json):
