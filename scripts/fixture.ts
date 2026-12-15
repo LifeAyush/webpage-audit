@@ -36,7 +36,23 @@ const NEXT = `<!doctype html>
 </html>`;
 
 function handler(req: IncomingMessage, res: ServerResponse): void {
-  const pathname = req.url?.split("?")[0] ?? "/";
+  const [pathname, query = ""] = (req.url ?? "/").split("?");
+  const to = new URLSearchParams(query).get("to") ?? "/next";
+  if (pathname === "/redirect") {
+    res.writeHead(302, { location: to });
+    res.end();
+    return;
+  }
+  if (pathname === "/js-redirect") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><head><title>JS redirect</title></head><body><script>location.href = ${JSON.stringify(to)}</script></body></html>`);
+    return;
+  }
+  if (pathname === "/popup") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><head><title>Popup</title></head><body><script>window.open(${JSON.stringify(to)})</script></body></html>`);
+    return;
+  }
   if (pathname === "/" || pathname === "/index.html") {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(HOME);

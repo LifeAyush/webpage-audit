@@ -47,18 +47,28 @@ type FieldInfo = {
   label: string;
 };
 
-export function assertAllowedHost(url: string): void {
+/** Hostnames from ALLOWED_HOSTS, or null when the variable is unset or blank (no restriction). */
+function allowedHosts(): Set<string> | null {
   const raw = process.env.ALLOWED_HOSTS;
-  if (!raw?.trim()) return;
-  const host = new URL(url).hostname.toLowerCase();
-  const allowed = new Set(
+  if (!raw?.trim()) return null;
+  return new Set(
     raw
       .split(",")
       .map((item) => item.trim().toLowerCase())
       .filter(Boolean),
   );
-  if (!allowed.has(host)) {
-    throw new Error(`Host "${host}" is not in ALLOWED_HOSTS.`);
+}
+
+/** Exact hostname match; `www.example.com` and `example.com` are different hosts. */
+export function isHostAllowed(url: string): boolean {
+  const allowed = allowedHosts();
+  if (!allowed) return true;
+  return allowed.has(new URL(url).hostname.toLowerCase());
+}
+
+export function assertAllowedHost(url: string): void {
+  if (!isHostAllowed(url)) {
+    throw new Error(`Host "${new URL(url).hostname.toLowerCase()}" is not in ALLOWED_HOSTS.`);
   }
 }
 

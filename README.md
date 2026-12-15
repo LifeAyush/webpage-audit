@@ -43,9 +43,22 @@ Optional environment variables:
 | Variable | Effect |
 | --- | --- |
 | `HEADED=1` | Show the browser window |
-| `ALLOWED_HOSTS` | Comma-separated hostnames; other hosts are rejected on navigate |
+| `ALLOWED_HOSTS` | Comma-separated hostnames. Top-level navigation to any other host is blocked (see below). Unset or blank means no restriction |
 
 One Chromium stays open for the conversation. `browser_navigate` reuses the context on the same hostname and starts a fresh one when the host changes (`www` and apex count as different hosts).
+
+### What `ALLOWED_HOSTS` enforces
+
+When set, the browser context aborts every **main-frame navigation** to a host that is not listed (exact hostname match, so `www.example.com` and `example.com` are different hosts). This covers:
+
+- the URL passed to `browser_navigate`
+- HTTP 3xx redirects (every hop of the chain is checked, GET requests)
+- script redirects such as `location.href = ...`
+- popups and new tabs opened by the page
+
+`browser_navigate` then returns an error naming the blocked host, and the tab stays on its last allowed URL. Blocked requests also show up in `browser_network`.
+
+Not enforced: subresources (images, scripts, XHR/fetch) and iframes, which may load from other hosts. Ports and schemes are not part of the match.
 
 ## Use it from Cursor
 
