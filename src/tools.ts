@@ -77,7 +77,7 @@ function throwIfBlocked(hosts: string[]): void {
   if (hosts.length === 0) return;
   const names = hosts.map((host) => `"${host}"`).join(", ");
   throw new Error(
-    `Navigation blocked: redirected to host ${names}, which is not in ALLOWED_HOSTS. The page stayed on its last allowed URL.`,
+    `Navigation blocked: host ${names} is not in ALLOWED_HOSTS.`,
   );
 }
 
@@ -98,7 +98,10 @@ export async function browserNavigate(url: string): Promise<string> {
   session.takeBlockedHosts();
   let response;
   try {
-    response = await page.goto(target, { waitUntil: "load", timeout: 30_000 });
+    const blocked = session.nextBlock();
+    const loaded = page.goto(target, { waitUntil: "load", timeout: 30_000 });
+    loaded.catch(() => undefined);
+    response = await Promise.race([loaded, blocked]);
   } catch (error) {
     throwIfBlocked(session.takeBlockedHosts());
     throw error;
@@ -174,8 +177,13 @@ export async function browserClick(ref: string): Promise<string> {
   await assertActivationAllowed(locator);
   const before = new Set(session.pages());
   const urlBefore = page.url();
+  session.takeBlockedHosts();
   await locator.click({ timeout: 15_000 });
-  const popup = session.pages().find((candidate) => !before.has(candidate));
+  // A new tab or a blocked navigation is reported a moment after the click returns.
+  const newTab = () => session.pages().find((candidate) => !before.has(candidate));
+  for (let waited = 0; waited < 250 && !newTab(); waited += 50) await page.waitForTimeout(50).catch(() => undefined);
+  throwIfBlocked(session.takeBlockedHosts());
+  const popup = newTab();
   if (popup) {
     session.adopt(popup);
     await popup.waitForLoadState("load", { timeout: 15_000 }).catch(() => undefined);
