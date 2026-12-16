@@ -85,11 +85,11 @@ Before a click or key press, the server works out what it would really trigger:
 
 [docs/safety.md](docs/safety.md) has the exact rules and the tests for each.
 
-## What I found building it
+## What testing showed
 
 ### The safety checks were easy to get around
 
-I wrote 61 ways around my own rules and ran them against a local page that records every payment. In 50 of them, the action went through.
+Testing 61 ways around the rules, against a local page that records every payment, showed that 50 worked.
 
 The check only read the name of the element the agent picked. Pressing Enter in a form's text field paid, because the field wasn't called "Pay". So did clicking the text inside the Pay button. A password could be typed one key at a time.
 
