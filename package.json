@@ -26,6 +26,7 @@
   },
   "scripts": {
     "start": "tsx src/server.ts",
+    "demo": "tsx scripts/demo.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
     "smoke": "tsx scripts/smoke.ts",
