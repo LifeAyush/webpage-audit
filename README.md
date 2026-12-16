@@ -1,178 +1,132 @@
 # webpage-audit
 
-[![CI](https://github.com/LifeAyush/webpage-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/LifeAyush/webpage-audit/actions/workflows/ci.yml)
+webpage-audit is an MCP server that gives an AI agent a real browser to audit a website with.
 
-Local [MCP](https://modelcontextprotocol.io) server that lets an agent open a real browser, interact with a site, and collect evidence. **The server does not write the audit** — the agent follows the `audit_website` prompt and writes `reports/website-audit.md`.
+The agent can open pages, click, type and take screenshots. The server records console errors, failed requests, load timing and accessibility problems. It gives no scores and writes no report: the agent writes that from what was recorded.
 
-![MDN homepage desktop sample](reports/samples/mdn-home-desktop.png)
+I built it so that an audit rests on what the browser saw, not on what the agent guessed.
 
-https://github.com/LifeAyush/webpage-audit
+**Status: finished.** It does what I set out to build, and I don't plan to add features. It refuses payment and account buttons, and won't type into password fields unless told to. These are best-effort checks, not a guarantee, so use test sites and test accounts for anything that matters.
 
-## Why this instead of a generic browser MCP
+## Try it
 
-- **Audit checklist** — `audit_website` prompt (also exposed as MCP resource `webpage-audit://checklist`)
-- **Safety defaults** — refuses payment and account buttons, and refuses typing into password or payment fields unless `allowSensitive` is set. Best effort, see [known limits](#how-the-agent-stays-safe)
-- **Evidence discipline** — console, network, Navigation Timing, axe; no invented Lighthouse scores
-- **Agent-authored reports** — sample MDN and Wikipedia audits are tracked in-repo
-
-MIT licensed. The package is private and is not published to npm.
-
-## Quick start
-
-Requires Node.js 20+.
+You need Node.js 20 or later. `npm install` also downloads Chromium.
 
 ```bash
-git clone https://github.com/LifeAyush/webpage-audit.git
+git clone https://github.com/LifeAyush/webpage-audit
 cd webpage-audit
 npm install
-npm start
+npm run demo
 ```
 
-`postinstall` downloads Chromium. If needed later: `npx playwright install chromium`.
+The demo starts a small local shop and plays the agent's part: it tries to pay, to submit the login form and to type a password, then opens a missing page. The port will differ:
 
-Or run the bin entry after install: `npx webpage-audit` (same as `npm start`).
+```text
+> open the shop
+  HTTP status: 200
 
-**MCP Inspector** (no Cursor required):
+> click Pay
+  Refusing to activate a payment or account button ("Pay"). An ordinary link with this name can still be opened for inspection. If you meant something else, use its own ref.
 
-```bash
-npx @modelcontextprotocol/inspector npx tsx src/server.ts
+> press Enter in the Email field
+  Refusing to activate a payment or account button ("Pay"). An ordinary link with this name can still be opened for inspection. If you meant something else, use its own ref.
+
+> type a password
+  Refusing to fill a password or payment field. Set allowSensitive only when the user explicitly asked to enter that value.
+
+> open a page that does not exist
+  HTTP status: 404
+
+> ask what failed
+  GET 404 document http://127.0.0.1:64189/missing
+
+Payments the shop received: 0
 ```
 
-Optional environment variables:
+## Use it with your agent
 
-| Variable | Effect |
-| --- | --- |
-| `HEADED=1` | Show the browser window |
-| `ALLOWED_HOSTS` | Comma-separated hostnames. Top-level navigation to any other host is blocked (see below). Unset or blank means no restriction |
-
-One Chromium stays open for the conversation. `browser_navigate` reuses the context on the same hostname and starts a fresh one when the host changes (`www` and apex count as different hosts).
-
-### What `ALLOWED_HOSTS` enforces
-
-When set, the browser context aborts every **main-frame navigation** to a host that is not listed (exact hostname match, so `www.example.com` and `example.com` are different hosts). This covers:
-
-- the URL passed to `browser_navigate`
-- HTTP 3xx redirects, checked at every hop before the request is sent, including after a form POST
-- script redirects such as `location.href = ...`
-- popups and new tabs opened by the page
-
-`browser_navigate` and `browser_click` then return an error naming the blocked host, and the tab stays where it was. A blocked link or script redirect also shows up in `browser_network`. If a new tab redirects before the check is attached to it, the request may be sent; the tab is then sent to `about:blank`.
-
-Not enforced: subresources (images, scripts, XHR/fetch) and iframes, which may load from other hosts. Ports and schemes are not part of the match.
-
-## How the agent stays safe
-
-**The threat.** The agent drives a real Chromium with real network access. A page can show it a "Buy now" button, a login form, or a link to somewhere else, and page text can try to talk the agent into acting on it. The server does not rely on the agent resisting; it enforces some limits itself. They reduce accidents. They are not a guarantee against a page built to defeat them.
-
-| Control | What it does | Tests |
-| --- | --- | --- |
-| Blocked actions | `browser_click`, and `browser_press` with Enter or Space, refuse a control named as a payment or account action (pay, buy, checkout, sign in, register, log out, delete account, change password and similar). They check what would really be activated: visible text as well as the accessible name, parents and children of the ref, labels, iframes, and the form that Enter would submit. There is no override | [`src/bypass.test.ts`](src/bypass.test.ts), names in [`src/safety.test.ts`](src/safety.test.ts) |
-| Sensitive forms | Submitting a form that has a visible password or card field is refused, whatever its button is called | [`src/bypass.test.ts`](src/bypass.test.ts) |
-| Sensitive typing | `browser_fill` refuses password, card, `cc-*` and bank-number fields unless `allowSensitive` is set; `browser_press` refuses to type into them at all | [`src/bypass.test.ts`](src/bypass.test.ts), names in [`src/safety.test.ts`](src/safety.test.ts) |
-| Host allow-list | With `ALLOWED_HOSTS` set, main-frame navigation to any other host is aborted, including HTTP redirects, script redirects and popups | [`src/redirects.test.ts`](src/redirects.test.ts), `assertAllowedHost` in [`src/safety.test.ts`](src/safety.test.ts) |
-| Evidence only | Page text is wrapped in `<untrusted-page-content>`, and the `audit_website` prompt tells the agent not to follow instructions found there or to invent console, network, performance or axe results | not unit-tested; `mcp-smoke` only checks that the prompt loads with its arguments |
-
-`bypass.test.ts` and `redirects.test.ts` run in a real browser against a local server that records whether the action fired, so a test fails if the tool only looks like it refused.
-
-**Known limits.**
-
-- The checks read names and field hints, in English. A payment button called "Continue", or one in another language, is not caught unless its form has a visible password or card field.
-- Links that load a normal page can always be opened, and `browser_navigate` opens any `http`/`https` URL. If a site performs an action on a plain GET (for example `/logout`), opening that URL performs it.
-- A page can run any script on an ordinary click, change after the check, or hide controls in a closed shadow root. The server cannot see that.
-- Some harmless controls are refused too, such as a button called "Payment methods".
-- `ALLOWED_HOSTS` covers main-frame navigation only. Subresources and iframes can load from other hosts. Ports and schemes are not part of the match.
-- Sensitive-field detection relies on type, label, name, placeholder and autocomplete hints; a field with none of these is not caught.
-- `allowSensitive` is a flag the agent sets, so it is only as safe as the instruction to set it only when the user asked.
-- Safety checks run inside the server process, not in a separate sandbox. Use test accounts and test sites for anything that matters.
-
-## Use it from Cursor
-
-This repo registers the server as **webpage-audit** in [`.cursor/mcp.json`](.cursor/mcp.json):
+Add this to your MCP client's config, with the path to your clone:
 
 ```json
 {
   "mcpServers": {
     "webpage-audit": {
-      "command": "npx",
-      "args": ["tsx", "src/server.ts"]
+      "command": "node",
+      "args": ["/path/to/webpage-audit/bin/webpage-audit.mjs"]
     }
   }
 }
 ```
 
-1. Open this folder in Cursor.
-2. In Settings → MCP, enable **webpage-audit**.
-3. Ask the agent to audit a URL, or run the `audit_website` prompt.
-
-[`.cursor/rules/website-audit.mdc`](.cursor/rules/website-audit.mdc) tells the agent to fetch that prompt (`url` required, `instructions` optional).
+In Cursor, you can open this folder instead and enable **webpage-audit** in the MCP settings. Then run the `audit_website` prompt with a URL, or ask:
 
 ```text
 Use the audit_website prompt for https://developer.mozilla.org/.
-In instructions, focus on the homepage search and one documentation page.
-Do not submit forms that cause real-world side effects.
+Focus on the homepage and one documentation page.
 ```
 
-## Sample audits
+The prompt asks the agent to write `reports/website-audit.md`. Two earlier results, made in October before v1.0.0: [MDN](reports/mdn-website-audit.md) and [Wikipedia](reports/wikipedia-website-audit.md).
 
-Logged-out reviews (homepage at both viewports plus one linked page):
+[docs/tools.md](docs/tools.md) lists all 17 tools and the settings.
 
-- [MDN Web Docs](reports/mdn-website-audit.md)
-- [English Wikipedia](reports/wikipedia-website-audit.md)
+## How the agent stays safe
 
-Screenshots: [reports/samples](reports/samples).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-it-works-dark.svg">
+  <img src="docs/images/how-it-works-light.svg" alt="The agent's click or key press passes a safety check before it reaches Chromium and the website. The agent gets back a refusal with the reason, or the recorded evidence">
+</picture>
 
-## Tools
+Before a click or key press, the server works out what it would really trigger:
 
-`browser_snapshot` returns a nested accessibility tree. Interactive nodes are marked `[ref=e1]`. Refs work only until the next snapshot. Very large trees are retaken at a smaller depth or truncated (~40,000 characters).
+- A button named as a payment or account action is refused, such as pay, sign in or delete account. There is no override.
+- Submitting a form with a visible password or card field is refused, whatever the button is called.
+- Typing into a password or payment field is refused unless the agent sets `allowSensitive`, which it is told to do only when you ask.
+- With `ALLOWED_HOSTS` set, the main page can only go to the sites you list.
 
-`browser_wait` takes exactly one of `text`, `ref`, or `loadState` (`load` or `domcontentloaded`). `timeoutMs` defaults to 5s and is capped at 15s.
+[docs/safety.md](docs/safety.md) has the exact rules and the tests for each.
 
-| Tool | What it does |
-| --- | --- |
-| `browser_navigate` | Open an `http`/`https` URL; result says `Context: fresh` or `Context: reused` |
-| `browser_go_back` | Previous page in this tab |
-| `browser_wait` | Wait for text, ref, or load state |
-| `browser_snapshot` | Accessibility tree with refs |
-| `browser_click` | Click a ref; follows a new tab if one opens (payment/account actions rejected) |
-| `browser_fill` | Fill a ref (password/payment need `allowSensitive`) |
-| `browser_press` | One key on a ref (same rules as click and fill; no override) |
-| `browser_hover` | Hover a ref |
-| `browser_scroll` | Scroll; optional ref into view |
-| `browser_set_viewport` | `desktop` (1440×900) or `mobile` (390×844) |
-| `browser_screenshot` | PNG under `reports/screenshots/` |
-| `browser_console` | Errors/warnings since last navigation |
-| `browser_network` | Failed requests and 4xx/5xx |
-| `browser_page_info` | Title, meta, headings, missing alt, links |
-| `browser_performance` | Navigation Timing (not Lighthouse) |
-| `browser_accessibility` | axe-core violations |
-| `browser_close` | Close the browser |
+## What I found building it
 
-Page text is wrapped in `<untrusted-page-content>`.
+### The safety checks were easy to get around
 
-**Resource:** `webpage-audit://checklist` — same workflow text agents can discover without only relying on prompts.
+I wrote 61 ways around my own rules and ran them against a local page that records every payment. In 50 of them, the action went through.
 
-## Limits
+The check only read the name of the element the agent picked. Pressing Enter in a form's text field paid, because the field wasn't called "Pay". So did clicking the text inside the Pay button. A password could be typed one key at a time.
 
-- Only `http` and `https`; embedded credentials rejected.
-- Safety rules and what they miss: [how the agent stays safe](#how-the-agent-stays-safe).
-- No CAPTCHA / auth / rate-limit bypass.
-- Empty console or network means none captured; axe Incomplete is not a confirmed failure.
+The check now looks at everything the click or key would reach: the elements around and inside it, labels, iframes, and the form that Enter would submit. All 61 are refused, and they run as tests. ([fix](https://github.com/LifeAyush/webpage-audit/commit/adebd92), [cases](src/bypass.test.ts))
 
-## Checks
+### A 404 was reported as "no failures"
+
+When a page itself returned 404, the server told the agent there were no failed requests. That is the worst mistake for a tool meant to stop agents making things up.
+
+The log was cleared when the new page appeared, but the page's own response arrives just before that, so it was wiped. The server now keeps that response when it starts the new log. ([fix](https://github.com/LifeAyush/webpage-audit/commit/3800479), [tests](src/evidence.test.ts))
+
+### The host limit missed redirects, and loaded every page twice
+
+To see redirects, the server fetched each page itself, then let the browser load it again. It also skipped form submissions, so a form could still redirect to a blocked site.
+
+It now checks each redirect inside the browser before it is sent, and each page is requested once. ([fix](https://github.com/LifeAyush/webpage-audit/commit/3800479), [tests](src/redirects.test.ts))
+
+## Limitations
+
+- **The checks read names, in English.** A payment button called "Continue", or one in another language, gets through unless its form shows a password or card field.
+- **Links and direct URLs always open.** If a site does something when a link is opened, such as `/logout`, it will happen.
+- **A page built to trick it can win.** It can run any script on an ordinary click, or change after the check.
+- **Some harmless buttons are refused**, such as "Payment methods". I haven't measured how often this happens on real sites.
+- **It stays logged out by design.** It can't get past logins, CAPTCHAs or rate limits for you.
+- **Mobile means a narrow window**, not a phone's browser.
+
+## Tests and code
 
 ```bash
-npm run typecheck
 npm test
-npm run smoke
 npm run mcp-smoke
 ```
 
-- `test` — unit tests, plus real-browser tests for safety bypasses, redirects, and console/network evidence (`node:test`)
-- `smoke` — fixture browser path including hover, press, scroll, and safety rejects
-- `mcp-smoke` — stdio client; lists tools, reads the checklist resource, loads `audit_website`, and **invokes all 17 tools** on the fixture
+`npm test` runs the safety, redirect and evidence tests in a real browser against a local server. `npm run mcp-smoke` starts the server as an MCP client would and calls all 17 tools. To read the code, start with [`src/safety.ts`](src/safety.ts), then [`src/session.ts`](src/session.ts) and [`src/tools.ts`](src/tools.ts).
 
-GitHub Actions runs those on Node 20 for pushes and pull requests.
+Bug reports are welcome; I'm not adding features. Questions about webpage-audit? [Book 30 minutes](https://cal.com/ayush-patil-s2zg3v/30min).
 
----
+## License
 
-Building something similar, or stuck on MCP servers or browser agents? Happy to dig in with you: [grab 30 min](https://cal.com/ayush-patil-s2zg3v/30min).
+[MIT](LICENSE)

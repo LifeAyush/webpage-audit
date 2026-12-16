@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "MCP server that lets an agent audit a site in a real browser",
+  "description": "MCP server that gives an AI agent a real browser to audit a website with",
   "license": "MIT",
   "author": "Ayush Patil",
   "repository": {
@@ -26,6 +26,7 @@
   },
   "scripts": {
     "start": "tsx src/server.ts",
+    "demo": "tsx scripts/demo.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/*.test.ts",
     "smoke": "tsx scripts/smoke.ts",

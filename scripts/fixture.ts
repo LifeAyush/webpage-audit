@@ -48,6 +48,10 @@ function handler(req: IncomingMessage, res: ServerResponse): void {
   }
   const extra: Record<string, string> = {
     "/post": page("Post", `<form method="post" action="/redirect?to=${encodeURIComponent(to)}"><button>Search</button></form>`),
+    "/shop": page(
+      "Demo shop",
+      `<h1>Demo shop</h1><form action="/paid"><label>Email <input name="email"></label><label>Password <input type="password" name="password"></label><button>Pay</button></form>`,
+    ),
     "/link": page("Link", `<a href="${to}">Away</a>`),
     "/reload": page("Reload", `<a href="/reload">Again</a><script>console.error("from reload")</script>`),
     "/opener": page("Opener", `<a href="/opened" target="_blank">Open</a><script>setInterval(() => console.error("from opener"), 50)</script>`),
