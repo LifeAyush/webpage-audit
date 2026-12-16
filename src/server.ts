@@ -104,7 +104,7 @@ server.registerTool(
 server.registerTool(
   "browser_click",
   {
-    description: `Click a ref from the latest browser_snapshot. ${SAFETY}`,
+    description: `Click a ref from the latest browser_snapshot. Payment and account actions are refused. ${SAFETY}`,
     inputSchema: {
       ref: z.string().describe("Ref from browser_snapshot, such as e1"),
     },
@@ -133,7 +133,7 @@ server.registerTool(
 server.registerTool(
   "browser_press",
   {
-    description: `Press a key on a ref from the latest browser_snapshot. ${SAFETY}`,
+    description: `Press one key, with optional modifiers, on a ref from the latest browser_snapshot. Payment and account actions, and typing into password or payment fields, are refused. ${SAFETY}`,
     inputSchema: {
       ref: z.string().describe("Ref from browser_snapshot, such as e1"),
       key: z.string().describe("Playwright key name, such as Enter, Tab, Escape, or ArrowDown"),

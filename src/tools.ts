@@ -3,7 +3,7 @@ import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "playwright";
 import { takeSnapshot } from "./refs.js";
-import { assertActivationAllowed, assertAllowedHost, assertFillAllowed } from "./safety.js";
+import { assertActivationAllowed, assertAllowedHost, assertFillAllowed, assertPressAllowed } from "./safety.js";
 import { session } from "./session.js";
 
 const REF_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,31}$/;
@@ -200,10 +200,8 @@ export async function browserPress(ref: string, key: string): Promise<string> {
   if (!key || key.length > 40) throw new Error("Provide a Playwright key name such as Enter, Tab, or Escape.");
   const page = await session.getPage();
   const locator = await locatorFor(page, ref);
-  if (key === "Enter" || key === " " || key.toLowerCase() === "space") {
-    await assertActivationAllowed(locator);
-  }
-  await locator.press(key, { timeout: 15_000 });
+  const focused = await assertPressAllowed(locator, key);
+  await (focused ?? locator).press(key, { timeout: 15_000 });
   return `Pressed ${key} on ${ref}.\nURL: ${page.url()}`;
 }
 

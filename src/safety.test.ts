@@ -1,17 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import type { Locator } from "playwright";
-import {
-  assertActivationAllowed,
-  assertAllowedHost,
-  assertFillAllowed,
-  isBlockedButtonName,
-  isSensitiveFieldBlob,
-} from "./safety.js";
+import { assertAllowedHost, isBlockedButtonName, isSensitiveFieldBlob } from "./safety.js";
 
-// readField() uses `instanceof HTMLInputElement`, which only exists in a browser.
-class FakeInput {}
-(globalThis as Record<string, unknown>).HTMLInputElement = FakeInput;
+// How these rules apply to real elements is tested in bypass.test.ts.
 
 describe("isBlockedButtonName", () => {
   test("blocks payment and account names", () => {
@@ -59,6 +50,8 @@ describe("isBlockedButtonName edge cases", () => {
     "BUY NOW", "Buy it again", "Checkout", "Proceed to check-out", "Place your order",
     "Donate", "Subscribe", "SIGN IN", "Sign-in", "Signin", "Log-in", "Log In", "Sign  up",
     "Sign-up", "Create an account", "Register now",
+    "Delete my account", "Change password", "Cancel subscription", "Log out", "Unsubscribe", "Confirm order",
+    "PayPal", "Continue with Google", "Start free trial", "Join", "P\u200bay", "\uff30\uff41\uff59",
   ];
   for (const name of blocked) {
     test(`blocks the wording variant "${name}"`, () => {
@@ -74,7 +67,7 @@ describe("isBlockedButtonName edge cases", () => {
     assert.equal(isBlockedButtonName("   \n\t "), false);
   });
 
-  for (const name of ["Show details", "Next", "Search", "Add to cart", "Open menu"]) {
+  for (const name of ["Show details", "Next", "Search", "Add to cart", "Open menu", "Close", "Delete filter", "Join the discussion", "Order by date", "Display"]) {
     test(`allows the harmless name "${name}"`, () => {
       assert.equal(isBlockedButtonName(name), false);
     });
@@ -115,106 +108,16 @@ describe("isSensitiveFieldBlob edge cases", () => {
     assert.equal(isSensitiveFieldBlob("text passwd", "text"), true);
     assert.equal(isSensitiveFieldBlob("text pwd", "text"), true);
   });
+  test("flags security code, bank and passcode fields", () => {
+    for (const name of ["Security code", "IBAN", "routing_number", "passcode", "card no"]) {
+      assert.equal(isSensitiveFieldBlob(`text ${name}`, "text"), true, name);
+    }
+  });
+  test("allows names that only contain the letters cc-", () => {
+    assert.equal(isSensitiveFieldBlob("text acc-name", "text"), false);
+  });
   test("allows ordinary fields like email and search", () => {
     assert.equal(isSensitiveFieldBlob("email email", "email"), false);
     assert.equal(isSensitiveFieldBlob("search q", "search"), false);
-  });
-});
-
-type FakeInfo = Record<string, string>;
-
-function fakeLocator(attrs: FakeInfo, tag: string, text = "") {
-  return {
-    evaluate: async (fn: (el: unknown) => unknown) => {
-      const el = tag === "input" ? new FakeInput() : {};
-      return fn(
-        Object.assign(el, {
-          tagName: tag.toUpperCase(),
-          id: attrs.id ?? "",
-          value: attrs.value ?? "",
-          innerText: text,
-          textContent: text,
-          getAttribute: (key: string) => attrs[key] ?? null,
-        }),
-      );
-    },
-  } as unknown as Locator;
-}
-
-describe("assertFillAllowed", () => {
-  test("refuses a type=password field by default", async () => {
-    await assert.rejects(assertFillAllowed(fakeLocator({ type: "password" }, "input"), false), /Refusing to fill/);
-  });
-  test("refuses a text field with autocomplete=current-password", async () => {
-    await assert.rejects(
-      assertFillAllowed(fakeLocator({ type: "text", autocomplete: "current-password" }, "input"), false),
-      /Refusing to fill/,
-    );
-  });
-  test("refuses a password field whose name is renamed to look harmless but has a password placeholder", async () => {
-    await assert.rejects(
-      assertFillAllowed(fakeLocator({ type: "text", name: "q1", placeholder: "Your password" }, "input"), false),
-      /Refusing to fill/,
-    );
-  });
-  test("refuses a card field marked with autocomplete=cc-number", async () => {
-    await assert.rejects(
-      assertFillAllowed(fakeLocator({ type: "text", autocomplete: "cc-number" }, "input"), false),
-      /Refusing to fill/,
-    );
-  });
-  test("allows a password field when allowSensitive is explicitly true", async () => {
-    await assert.doesNotReject(assertFillAllowed(fakeLocator({ type: "password" }, "input"), true));
-  });
-  test("allows an ordinary text field by default", async () => {
-    await assert.doesNotReject(assertFillAllowed(fakeLocator({ type: "text", name: "city" }, "input"), false));
-  });
-});
-
-describe("assertActivationAllowed", () => {
-  test("refuses a button labelled Pay", async () => {
-    await assert.rejects(assertActivationAllowed(fakeLocator({}, "button", "Pay")), /Refusing to activate/);
-  });
-  test("refuses an icon-only button whose aria-label says Buy now", async () => {
-    await assert.rejects(
-      assertActivationAllowed(fakeLocator({ "aria-label": "Buy now" }, "button", "")),
-      /Refusing to activate/,
-    );
-  });
-  test("prefers aria-label over visible text when naming a button", async () => {
-    await assert.rejects(
-      assertActivationAllowed(fakeLocator({ "aria-label": "Checkout" }, "button", "Go")),
-      /Refusing to activate/,
-    );
-  });
-  test("refuses an input type=submit whose value says Sign in", async () => {
-    await assert.rejects(
-      assertActivationAllowed(fakeLocator({ type: "submit", value: "Sign in" }, "input")),
-      /Refusing to activate/,
-    );
-  });
-  test("refuses an element with role=button labelled Place order", async () => {
-    await assert.rejects(
-      assertActivationAllowed(fakeLocator({ role: "button" }, "div", "Place order")),
-      /Refusing to activate/,
-    );
-  });
-  test("refuses a submit button inside a form", async () => {
-    await assert.rejects(
-      assertActivationAllowed(fakeLocator({ type: "submit" }, "button", "Create account")),
-      /Refusing to activate/,
-    );
-  });
-  test("still allows a link named Sign in so it can be inspected", async () => {
-    await assert.doesNotReject(assertActivationAllowed(fakeLocator({ href: "/login" }, "a", "Sign in")));
-  });
-  test("allows a role=link element named Buy", async () => {
-    await assert.doesNotReject(assertActivationAllowed(fakeLocator({ role: "link" }, "div", "Buy")));
-  });
-  test("allows a harmless button", async () => {
-    await assert.doesNotReject(assertActivationAllowed(fakeLocator({}, "button", "Show details")));
-  });
-  test("ignores non-button elements even if their text matches", async () => {
-    await assert.doesNotReject(assertActivationAllowed(fakeLocator({}, "p", "Pay")));
   });
 });
