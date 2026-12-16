@@ -2,6 +2,7 @@ import {
   chromium,
   type Browser,
   type BrowserContext,
+  type CDPSession,
   type ConsoleMessage,
   type Dialog,
   type Page,
@@ -25,6 +26,14 @@ export type NetworkEntry = {
   resourceType: string;
 };
 
+/** Evidence belongs to the tab that produced it, so an opener's errors never show up under its popup. */
+type PageLog = {
+  console: ConsoleEntry[];
+  network: NetworkEntry[];
+  /** Set while a new document is loading; holds the entries for the document request itself. */
+  loading: NetworkEntry[] | null;
+};
+
 const MAX_BUFFER = 100;
 const DESKTOP = { width: 1440, height: 900 };
 // tsx/esbuild injects __name inside page.evaluate callbacks. Define it in the page
@@ -35,13 +44,12 @@ export class BrowserSession {
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
   private page: Page | null = null;
-  private readonly attached = new WeakSet<Page>();
-  private consoleEntries: ConsoleEntry[] = [];
-  private networkEntries: NetworkEntry[] = [];
+  private readonly logs = new WeakMap<Page, PageLog>();
+  private readonly guarded = new WeakSet<Page>();
   private refIds = new Set<string>();
-  private lastDocumentUrl = "";
   private closing = false;
   private blockedHosts: string[] = [];
+  private onBlock: () => void = () => undefined;
 
   async getPage(): Promise<Page> {
     if (this.page && !this.page.isClosed()) return this.page;
@@ -72,12 +80,11 @@ export class BrowserSession {
     if (this.page === page) return;
     this.page = page;
     this.attach(page);
-    this.resetBuffers();
+    this.refIds.clear();
   }
 
   resetBuffers(): void {
-    this.consoleEntries = [];
-    this.networkEntries = [];
+    if (this.page) this.reset(this.attach(this.page));
     this.refIds.clear();
   }
 
@@ -88,12 +95,24 @@ export class BrowserSession {
     return hosts;
   }
 
+  /** Resolves at the next block. A page whose script redirect was aborted may never finish loading. */
+  nextBlock(): Promise<null> {
+    return new Promise((resolve) => {
+      this.onBlock = () => resolve(null);
+    });
+  }
+
+  private block(url: string): void {
+    this.blockedHosts.push(new URL(url).hostname.toLowerCase());
+    this.onBlock();
+  }
+
   getConsole(): ConsoleEntry[] {
-    return [...this.consoleEntries];
+    return this.page ? [...this.attach(this.page).console] : [];
   }
 
   getNetwork(): NetworkEntry[] {
-    return [...this.networkEntries];
+    return this.page ? [...this.attach(this.page).network] : [];
   }
 
   setRefs(ids: string[]): void {
@@ -112,7 +131,7 @@ export class BrowserSession {
     this.context = null;
     this.browser = null;
     this.page = null;
-    this.resetBuffers();
+    this.refIds.clear();
     try {
       await context?.close().catch(() => undefined);
       await browser?.close().catch(() => undefined);
@@ -136,46 +155,51 @@ export class BrowserSession {
     await this.context.route("**/*", (route) => this.guardNavigation(route));
     this.context.setDefaultTimeout(15_000);
     this.context.setDefaultNavigationTimeout(30_000);
+    this.context.on("page", (page) => {
+      this.attach(page);
+      void this.guardRedirects(page).catch(() => undefined);
+    });
     this.page = await this.context.newPage();
-    this.lastDocumentUrl = "";
-    this.resetBuffers();
-    this.attach(this.page);
+    await this.guardRedirects(this.page);
+    this.refIds.clear();
   }
 
   /**
-   * Abort any main-frame navigation (typed URL, HTTP redirect hop, JS location change,
-   * popup) to a host outside ALLOWED_HOSTS. Subresources and iframes are not restricted.
+   * Abort any main-frame navigation (typed URL, link, JS location change, popup) to a host
+   * outside ALLOWED_HOSTS. Subresources and iframes are not restricted.
    */
   private async guardNavigation(route: Route): Promise<void> {
     const request = route.request();
-    if (request.isNavigationRequest() && this.isMainFrameRequest(request)) {
-      let blockedHost: string | null = null;
-      try {
-        const url = new URL(request.url());
-        if ((url.protocol === "http:" || url.protocol === "https:") && !isHostAllowed(request.url())) {
-          blockedHost = url.hostname.toLowerCase();
-        }
-      } catch {
-        // Unparseable URLs are left to the browser.
-      }
-      if (blockedHost) {
-        this.blockedHosts.push(blockedHost);
-        this.pushNetwork({
-          url: request.url().slice(0, 500),
-          method: request.method(),
-          status: null,
-          failure: `blocked by ALLOWED_HOSTS: ${blockedHost}`,
-          resourceType: request.resourceType(),
-        });
-        await route.abort("blockedbyclient").catch(() => undefined);
-        return;
-      }
-    }
-    if (request.isNavigationRequest() && this.isMainFrameRequest(request) && process.env.ALLOWED_HOSTS?.trim()) {
-      await this.followOneHop(route);
+    if (request.isNavigationRequest() && this.isMainFrameRequest(request) && this.isOffHost(request.url())) {
+      this.block(request.url());
+      await route.abort("aborted").catch(() => undefined);
       return;
     }
     await route.continue().catch(() => undefined);
+  }
+
+  /**
+   * Playwright routes only see the first request of a redirect chain. This separate CDP
+   * interception sees every hop, for any method, before it is sent.
+   */
+  private async guardRedirects(page: Page): Promise<void> {
+    if (!process.env.ALLOWED_HOSTS?.trim() || this.guarded.has(page)) return;
+    this.guarded.add(page);
+    const client: CDPSession = await page.context().newCDPSession(page);
+    const { frameTree } = await client.send("Page.getFrameTree");
+    client.on("Fetch.requestPaused", ({ requestId, request, frameId }) => {
+      const blocked = frameId === frameTree.frame.id && this.isOffHost(request.url);
+      if (blocked) this.block(request.url);
+      const reply = blocked
+        ? client.send("Fetch.failRequest", { requestId, errorReason: "Aborted" })
+        : client.send("Fetch.continueRequest", { requestId });
+      void reply.catch(() => undefined);
+    });
+    await client.send("Fetch.enable", { patterns: [{ resourceType: "Document" }] });
+  }
+
+  private isOffHost(url: string): boolean {
+    return /^https?:/i.test(url) && !isHostAllowed(url);
   }
 
   // A popup's first request is issued before its frame exists; that is always a main frame.
@@ -187,72 +211,26 @@ export class BrowserSession {
     }
   }
 
-  /**
-   * Chromium follows HTTP redirects inside one intercepted request, so the guard never sees the
-   * hops. For GET navigations, walk the redirect chain here without following it automatically
-   * and block if any hop leaves ALLOWED_HOSTS. If the whole chain is allowed, let the browser
-   * load it normally.
-   */
-  private async followOneHop(route: Route): Promise<void> {
-    const request = route.request();
-    if (request.method() !== "GET") {
-      await route.continue().catch(() => undefined);
-      return;
-    }
-    try {
-      let current = request.url();
-      for (let hop = 0; hop < 10; hop++) {
-        const response = await route.fetch({ url: current, maxRedirects: 0 });
-        const location = response.headers()["location"];
-        if (response.status() < 300 || response.status() >= 400 || !location) break;
-        current = new URL(location, current).toString();
-        const url = new URL(current);
-        if ((url.protocol === "http:" || url.protocol === "https:") && !isHostAllowed(current)) {
-          const host = url.hostname.toLowerCase();
-          this.blockedHosts.push(host);
-          this.pushNetwork({
-            url: current.slice(0, 500),
-            method: "GET",
-            status: null,
-            failure: `blocked by ALLOWED_HOSTS: ${host}`,
-            resourceType: request.resourceType(),
-          });
-          await route.abort("blockedbyclient").catch(() => undefined);
-          return;
-        }
-      }
-    } catch {
-      // If the probe itself fails, fall through and let the browser report the real error.
-    }
-    await route.continue().catch(() => undefined);
-  }
-
-  private attach(page: Page): void {
-    if (this.attached.has(page)) return;
-    this.attached.add(page);
+  private attach(page: Page): PageLog {
+    const known = this.logs.get(page);
+    if (known) return known;
+    const log: PageLog = { console: [], network: [], loading: null };
+    this.logs.set(page, log);
 
     page.on("console", (message: ConsoleMessage) => {
       const type = message.type();
       if (type !== "error" && type !== "warning") return;
       const location = message.location();
       const where = location.url ? `${location.url}:${location.lineNumber ?? 0}` : "";
-      this.pushConsole({
-        type,
-        text: message.text().slice(0, 500),
-        location: where,
-      });
+      push(log.console, { type, text: message.text().slice(0, 500), location: where });
     });
 
     page.on("pageerror", (error: Error) => {
-      this.pushConsole({
-        type: "error",
-        text: error.message.slice(0, 500),
-        location: "pageerror",
-      });
+      push(log.console, { type: "error", text: error.message.slice(0, 500), location: "pageerror" });
     });
 
     page.on("dialog", (dialog: Dialog) => {
-      this.pushConsole({
+      push(log.console, {
         type: "warning",
         text: `Dismissed ${dialog.type()} dialog: ${dialog.message().slice(0, 300)}`,
         location: page.url(),
@@ -260,38 +238,60 @@ export class BrowserSession {
       void dialog.dismiss().catch(() => undefined);
     });
 
+    const isDocument = (request: Request) => request.isNavigationRequest() && this.isMainFrameRequest(request);
+
+    page.on("request", (request: Request) => {
+      if (isDocument(request) && !request.redirectedFrom()) log.loading = [];
+    });
+
+    // Fires for hash and history changes too; only a document request means a new page.
     page.on("framenavigated", (frame) => {
       if (frame !== page.mainFrame()) return;
-      const next = frame.url();
-      if (this.sameDocument(this.lastDocumentUrl, next)) {
-        this.lastDocumentUrl = next;
-        return;
+      if (process.env.ALLOWED_HOSTS?.trim() && this.isOffHost(frame.url())) {
+        // Last resort, e.g. a popup that redirected before its guard was attached.
+        this.block(frame.url());
+        void page.goto("about:blank").catch(() => undefined);
       }
-      this.lastDocumentUrl = next;
-      this.resetBuffers();
+      if (!log.loading) return;
+      const documentEntries = log.loading;
+      this.reset(log);
+      log.network = documentEntries;
+      if (page === this.page) this.refIds.clear();
     });
 
     page.on("requestfailed", (request: Request) => {
-      this.pushNetwork({
+      const entry = {
         url: request.url().slice(0, 500),
         method: request.method(),
         status: null,
-        failure: request.failure()?.errorText ?? "request failed",
+        failure: this.isOffHost(request.url()) && isDocument(request)
+          ? `blocked by ALLOWED_HOSTS: ${new URL(request.url()).hostname.toLowerCase()}`
+          : (request.failure()?.errorText ?? "request failed"),
         resourceType: request.resourceType(),
-      });
+      };
+      push(log.network, entry);
+      if (isDocument(request)) log.loading?.push(entry);
     });
 
     page.on("response", (response: Response) => {
       if (response.status() < 400) return;
       const request = response.request();
-      this.pushNetwork({
+      const entry = {
         url: response.url().slice(0, 500),
         method: request.method(),
         status: response.status(),
         failure: null,
         resourceType: request.resourceType(),
-      });
+      };
+      push(isDocument(request) && log.loading ? log.loading : log.network, entry);
     });
+    return log;
+  }
+
+  private reset(log: PageLog): void {
+    log.console = [];
+    log.network = [];
+    log.loading = null;
   }
 
   private async prepare(page: Page): Promise<void> {
@@ -302,29 +302,11 @@ export class BrowserSession {
       await client.detach();
     }
   }
+}
 
-  private sameDocument(previous: string, next: string): boolean {
-    if (!previous || previous === next) return previous === next;
-    try {
-      const prevUrl = new URL(previous);
-      const nextUrl = new URL(next);
-      prevUrl.hash = "";
-      nextUrl.hash = "";
-      return prevUrl.toString() === nextUrl.toString();
-    } catch {
-      return false;
-    }
-  }
-
-  private pushConsole(entry: ConsoleEntry): void {
-    this.consoleEntries.push(entry);
-    if (this.consoleEntries.length > MAX_BUFFER) this.consoleEntries.shift();
-  }
-
-  private pushNetwork(entry: NetworkEntry): void {
-    this.networkEntries.push(entry);
-    if (this.networkEntries.length > MAX_BUFFER) this.networkEntries.shift();
-  }
+function push<T>(entries: T[], entry: T): void {
+  entries.push(entry);
+  if (entries.length > MAX_BUFFER) entries.shift();
 }
 
 export const session = new BrowserSession();

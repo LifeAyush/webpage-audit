@@ -40,7 +40,7 @@ Finish with the five highest-priority improvements and why each matters.
 
 - Do not submit credentials, cookies, payments, messages, or account creation. Do not modify production data.
 - The server rejects password and payment fills unless allowSensitive is set. Do not set allowSensitive unless the user explicitly asked to enter that value.
-- The server rejects buttons whose accessible name is a payment or account submission. Links with those names can be opened so the page can be inspected.
+- The server rejects controls named as a payment or account action, and any submit of a form with a visible password or card field. There is no override. Ordinary links with those names can be opened so the page can be inspected. These checks are best effort: do not look for a way around them, and do not open a URL that would itself pay, sign in, or change an account.
 - Use synthetic form data only when the user allows it.
 - Do not bypass authentication, CAPTCHA, access controls, or rate limits.
 - Do not modify the target website or its source code unless the user explicitly asks.

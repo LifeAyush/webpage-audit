@@ -3,7 +3,7 @@ import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "playwright";
 import { takeSnapshot } from "./refs.js";
-import { assertActivationAllowed, assertAllowedHost, assertFillAllowed } from "./safety.js";
+import { assertActivationAllowed, assertAllowedHost, assertFillAllowed, assertPressAllowed } from "./safety.js";
 import { session } from "./session.js";
 
 const REF_PATTERN = /^[A-Za-z][A-Za-z0-9]{0,31}$/;
@@ -77,7 +77,7 @@ function throwIfBlocked(hosts: string[]): void {
   if (hosts.length === 0) return;
   const names = hosts.map((host) => `"${host}"`).join(", ");
   throw new Error(
-    `Navigation blocked: redirected to host ${names}, which is not in ALLOWED_HOSTS. The page stayed on its last allowed URL.`,
+    `Navigation blocked: host ${names} is not in ALLOWED_HOSTS.`,
   );
 }
 
@@ -98,7 +98,10 @@ export async function browserNavigate(url: string): Promise<string> {
   session.takeBlockedHosts();
   let response;
   try {
-    response = await page.goto(target, { waitUntil: "load", timeout: 30_000 });
+    const blocked = session.nextBlock();
+    const loaded = page.goto(target, { waitUntil: "load", timeout: 30_000 });
+    loaded.catch(() => undefined);
+    response = await Promise.race([loaded, blocked]);
   } catch (error) {
     throwIfBlocked(session.takeBlockedHosts());
     throw error;
@@ -174,8 +177,13 @@ export async function browserClick(ref: string): Promise<string> {
   await assertActivationAllowed(locator);
   const before = new Set(session.pages());
   const urlBefore = page.url();
+  session.takeBlockedHosts();
   await locator.click({ timeout: 15_000 });
-  const popup = session.pages().find((candidate) => !before.has(candidate));
+  // A new tab or a blocked navigation is reported a moment after the click returns.
+  const newTab = () => session.pages().find((candidate) => !before.has(candidate));
+  for (let waited = 0; waited < 250 && !newTab(); waited += 50) await page.waitForTimeout(50).catch(() => undefined);
+  throwIfBlocked(session.takeBlockedHosts());
+  const popup = newTab();
   if (popup) {
     session.adopt(popup);
     await popup.waitForLoadState("load", { timeout: 15_000 }).catch(() => undefined);
@@ -200,10 +208,8 @@ export async function browserPress(ref: string, key: string): Promise<string> {
   if (!key || key.length > 40) throw new Error("Provide a Playwright key name such as Enter, Tab, or Escape.");
   const page = await session.getPage();
   const locator = await locatorFor(page, ref);
-  if (key === "Enter" || key === " " || key.toLowerCase() === "space") {
-    await assertActivationAllowed(locator);
-  }
-  await locator.press(key, { timeout: 15_000 });
+  const focused = await assertPressAllowed(locator, key);
+  await (focused ?? locator).press(key, { timeout: 15_000 });
   return `Pressed ${key} on ${ref}.\nURL: ${page.url()}`;
 }
 

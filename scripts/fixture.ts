@@ -35,12 +35,27 @@ const NEXT = `<!doctype html>
 </body>
 </html>`;
 
+const page = (title: string, body: string) =>
+  `<!doctype html><html lang="en"><head><title>${title}</title></head><body>${body}</body></html>`;
+
 function handler(req: IncomingMessage, res: ServerResponse): void {
   const [pathname, query = ""] = (req.url ?? "/").split("?");
   const to = new URLSearchParams(query).get("to") ?? "/next";
   if (pathname === "/redirect") {
     res.writeHead(302, { location: to });
     res.end();
+    return;
+  }
+  const extra: Record<string, string> = {
+    "/post": page("Post", `<form method="post" action="/redirect?to=${encodeURIComponent(to)}"><button>Search</button></form>`),
+    "/link": page("Link", `<a href="${to}">Away</a>`),
+    "/reload": page("Reload", `<a href="/reload">Again</a><script>console.error("from reload")</script>`),
+    "/opener": page("Opener", `<a href="/opened" target="_blank">Open</a><script>setInterval(() => console.error("from opener"), 50)</script>`),
+    "/opened": page("Opened", `<img src="/missing.png" alt=""><script>console.error("from popup")</script>`),
+  };
+  if (pathname && extra[pathname]) {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(extra[pathname]);
     return;
   }
   if (pathname === "/js-redirect") {
@@ -82,10 +97,15 @@ function listen(server: Server, port: number, host: string): Promise<number> {
   });
 }
 
-export async function startFixture(): Promise<{ port: number; close: () => Promise<void> }> {
-  const v4 = createServer(handler);
+export async function startFixture(): Promise<{ port: number; requests: string[]; close: () => Promise<void> }> {
+  const requests: string[] = [];
+  const logged = (req: IncomingMessage, res: ServerResponse) => {
+    requests.push(`${req.method} ${req.headers.host} ${req.url}`);
+    handler(req, res);
+  };
+  const v4 = createServer(logged);
   const port = await listen(v4, 0, "127.0.0.1");
-  let v6: Server | null = createServer(handler);
+  let v6: Server | null = createServer(logged);
   try {
     await listen(v6, port, "::1");
   } catch {
@@ -94,6 +114,7 @@ export async function startFixture(): Promise<{ port: number; close: () => Promi
   }
   return {
     port,
+    requests,
     close: () =>
       new Promise((resolve) => {
         const closeV4 = () => v4.close(() => resolve());

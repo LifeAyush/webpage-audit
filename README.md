@@ -11,7 +11,7 @@ https://github.com/LifeAyush/webpage-audit
 ## Why this instead of a generic browser MCP
 
 - **Audit checklist** — `audit_website` prompt (also exposed as MCP resource `webpage-audit://checklist`)
-- **Safety defaults** — blocks payment/account buttons and password fills unless explicitly allowed
+- **Safety defaults** — refuses payment and account buttons, and refuses typing into password or payment fields unless `allowSensitive` is set. Best effort, see [known limits](#how-the-agent-stays-safe)
 - **Evidence discipline** — console, network, Navigation Timing, axe; no invented Lighthouse scores
 - **Agent-authored reports** — sample MDN and Wikipedia audits are tracked in-repo
 
@@ -52,34 +52,38 @@ One Chromium stays open for the conversation. `browser_navigate` reuses the cont
 When set, the browser context aborts every **main-frame navigation** to a host that is not listed (exact hostname match, so `www.example.com` and `example.com` are different hosts). This covers:
 
 - the URL passed to `browser_navigate`
-- HTTP 3xx redirects (every hop of the chain is checked, GET requests)
+- HTTP 3xx redirects, checked at every hop before the request is sent, including after a form POST
 - script redirects such as `location.href = ...`
 - popups and new tabs opened by the page
 
-`browser_navigate` then returns an error naming the blocked host, and the tab stays on its last allowed URL. Blocked requests also show up in `browser_network`.
+`browser_navigate` and `browser_click` then return an error naming the blocked host, and the tab stays where it was. A blocked link or script redirect also shows up in `browser_network`. If a new tab redirects before the check is attached to it, the request may be sent; the tab is then sent to `about:blank`.
 
 Not enforced: subresources (images, scripts, XHR/fetch) and iframes, which may load from other hosts. Ports and schemes are not part of the match.
 
 ## How the agent stays safe
 
-**The threat.** The agent drives a real Chromium with real network access. A page can show it a "Buy now" button, a login form, or a link to somewhere else, and page text can try to talk the agent into acting on it. The server does not trust the agent to resist; it enforces limits itself.
+**The threat.** The agent drives a real Chromium with real network access. A page can show it a "Buy now" button, a login form, or a link to somewhere else, and page text can try to talk the agent into acting on it. The server does not rely on the agent resisting; it enforces some limits itself. They reduce accidents. They are not a guarantee against a page built to defeat them.
 
 | Control | What it does | Tests |
 | --- | --- | --- |
-| Blocked actions | `browser_click`, and `browser_press` with Enter/Space, reject buttons whose accessible name is a payment or account submission (pay, purchase, checkout, sign in, register, including hyphenated, underscored and plural forms) | [`src/safety.test.ts`](src/safety.test.ts) |
-| Sensitive fills | `browser_fill` rejects password, `cc-*` and card-like fields unless `allowSensitive` is set | [`src/safety.test.ts`](src/safety.test.ts) |
+| Blocked actions | `browser_click`, and `browser_press` with Enter or Space, refuse a control named as a payment or account action (pay, buy, checkout, sign in, register, log out, delete account, change password and similar). They check what would really be activated: visible text as well as the accessible name, parents and children of the ref, labels, iframes, and the form that Enter would submit. There is no override | [`src/bypass.test.ts`](src/bypass.test.ts), names in [`src/safety.test.ts`](src/safety.test.ts) |
+| Sensitive forms | Submitting a form that has a visible password or card field is refused, whatever its button is called | [`src/bypass.test.ts`](src/bypass.test.ts) |
+| Sensitive typing | `browser_fill` refuses password, card, `cc-*` and bank-number fields unless `allowSensitive` is set; `browser_press` refuses to type into them at all | [`src/bypass.test.ts`](src/bypass.test.ts), names in [`src/safety.test.ts`](src/safety.test.ts) |
 | Host allow-list | With `ALLOWED_HOSTS` set, main-frame navigation to any other host is aborted, including HTTP redirects, script redirects and popups | [`src/redirects.test.ts`](src/redirects.test.ts), `assertAllowedHost` in [`src/safety.test.ts`](src/safety.test.ts) |
 | Evidence only | Page text is wrapped in `<untrusted-page-content>`, and the `audit_website` prompt tells the agent not to follow instructions found there or to invent console, network, performance or axe results | not unit-tested; `mcp-smoke` only checks that the prompt loads with its arguments |
 
-**Test counts** (`npm test` on this branch): 71 tests in total, 61 in `safety.test.ts` (button names, sensitive fields, host matching, fill and activation guards) and 6 in `redirects.test.ts`. Three of the redirect cases are blocks (HTTP redirect, JS `location` redirect, popup); the other three confirm allowed redirects still work and that nothing is restricted when `ALLOWED_HOSTS` is unset. The redirect tests run in a real browser against the local fixture server.
+`bypass.test.ts` and `redirects.test.ts` run in a real browser against a local server that records whether the action fired, so a test fails if the tool only looks like it refused.
 
 **Known limits.**
 
-- Blocking is by accessible name. A button with a misleading or empty name can slip through, and links with payment or account names can still be opened.
+- The checks read names and field hints, in English. A payment button called "Continue", or one in another language, is not caught unless its form has a visible password or card field.
+- Links that load a normal page can always be opened, and `browser_navigate` opens any `http`/`https` URL. If a site performs an action on a plain GET (for example `/logout`), opening that URL performs it.
+- A page can run any script on an ordinary click, change after the check, or hide controls in a closed shadow root. The server cannot see that.
+- Some harmless controls are refused too, such as a button called "Payment methods".
 - `ALLOWED_HOSTS` covers main-frame navigation only. Subresources and iframes can load from other hosts. Ports and schemes are not part of the match.
-- Sensitive-field detection relies on type, name and autocomplete hints; an unlabelled field is not caught.
+- Sensitive-field detection relies on type, label, name, placeholder and autocomplete hints; a field with none of these is not caught.
 - `allowSensitive` is a flag the agent sets, so it is only as safe as the instruction to set it only when the user asked.
-- Safety checks run inside the server process, not in a separate sandbox. Run the browser as an unprivileged user and give it a throwaway profile for sensitive environments.
+- Safety checks run inside the server process, not in a separate sandbox. Use test accounts and test sites for anything that matters.
 
 ## Use it from Cursor
 
@@ -129,9 +133,9 @@ Screenshots: [reports/samples](reports/samples).
 | `browser_go_back` | Previous page in this tab |
 | `browser_wait` | Wait for text, ref, or load state |
 | `browser_snapshot` | Accessibility tree with refs |
-| `browser_click` | Click a ref (payment/account buttons rejected) |
+| `browser_click` | Click a ref; follows a new tab if one opens (payment/account actions rejected) |
 | `browser_fill` | Fill a ref (password/payment need `allowSensitive`) |
-| `browser_press` | Key on a ref (Enter/Space use the same button block) |
+| `browser_press` | One key on a ref (same rules as click and fill; no override) |
 | `browser_hover` | Hover a ref |
 | `browser_scroll` | Scroll; optional ref into view |
 | `browser_set_viewport` | `desktop` (1440×900) or `mobile` (390×844) |
@@ -150,8 +154,7 @@ Page text is wrapped in `<untrusted-page-content>`.
 ## Limits
 
 - Only `http` and `https`; embedded credentials rejected.
-- Password / `cc-*` / card-like fields need `allowSensitive` (only when the user asked).
-- Buttons named pay, purchase, checkout, sign in, register, etc. are rejected; links with those names can still open.
+- Safety rules and what they miss: [how the agent stays safe](#how-the-agent-stays-safe).
 - No CAPTCHA / auth / rate-limit bypass.
 - Empty console or network means none captured; axe Incomplete is not a confirmed failure.
 
@@ -164,7 +167,7 @@ npm run smoke
 npm run mcp-smoke
 ```
 
-- `test` — unit tests for refs, URL rules, and safety helpers (`node:test`)
+- `test` — unit tests, plus real-browser tests for safety bypasses, redirects, and console/network evidence (`node:test`)
 - `smoke` — fixture browser path including hover, press, scroll, and safety rejects
 - `mcp-smoke` — stdio client; lists tools, reads the checklist resource, loads `audit_website`, and **invokes all 17 tools** on the fixture
 
